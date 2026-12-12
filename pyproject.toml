@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caelestia-assistant"
-# ONE version source: assistant/__init__.__version__ (0.1.0). pyproject
+# ONE version source: assistant/__init__.__version__. pyproject
 # no longer carries its own copy — the two disagreed (0.2.0 vs 0.1.0)
 # and the package attribute wins.
 dynamic = ["version"]

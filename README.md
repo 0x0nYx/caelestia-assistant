@@ -1,6 +1,6 @@
 # caelestia-assistant
 
-An offline-first assistant for [Caelestia](https://github.com/ladybug-me/caelestia-kde),
+An offline-first assistant for [Caelestia](https://github.com/caelestia-kde/caelestia),
 the KDE Plasma 6 desktop shell - contributed to the Caelestia community
 plugin store.
 
@@ -8,7 +8,7 @@ plugin store.
 | --- | --- |
 | Plugin id | `caelestia-assistant` |
 | Type | `quickshell` (Quickshell QML integration surfaces + a Python CLI core) |
-| Version | 0.1.0 (tracks upstream `assistant.__version__`) |
+| Version | 0.1.1 (tracks upstream `assistant.__version__`) |
 | License | GPL-3.0-or-later |
 | Upstream | [0x0nYx/caelestia-assistant](https://github.com/0x0nYx/caelestia-assistant) |
 
@@ -71,7 +71,7 @@ The upstream README follows, verbatim.
 
 # caelestia-assistant
 
-Offline-first assistant for [caelestia-kde](https://github.com/ladybug-me/caelestia-kde):
+Offline-first assistant for [caelestia-kde](https://github.com/caelestia-kde/caelestia):
 deterministic diagnostics, learned routing, natural-language settings editing
 (issue #120), stream scanning, and a consent-gated agent — **Python stdlib
 only, no LLM in the critical path, no model files ever bundled**.

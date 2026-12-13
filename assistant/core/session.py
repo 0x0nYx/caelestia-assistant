@@ -64,6 +64,22 @@ _ORDINAL_RE = re.compile(r"\b(?:the\s+)?(\d+|first|1st|second|2nd|third|3rd|four
 _YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|sure|ok(?:ay)?|y|go ahead|do it|apply)\b", re.IGNORECASE)
 _NO_RE = re.compile(r"^\s*(?:no|nope|n|nah|cancel|stop|never\s+mind)\b", re.IGNORECASE)
 
+# "a bit more", "even further", "again": repeat the LAST direction. Never
+# routed as the bare word, because the router reads "more" as direction +1
+# and "make it smaller" -> "a bit more" must mean smaller-still, not bigger.
+_REPEAT_RE = re.compile(
+    r"^\s*(?:(?:a\s+)?(?:bit|little|tad|touch|lot|notch)\s+)?"
+    r"(?:even\s+|once\s+)?(?:more|further|again)\s*[.!]*\s*$", re.IGNORECASE)
+# "and the dock too", "same for the dock", "also the launcher": the last
+# ACTION applied to a new noun.
+_COORD_RE = re.compile(
+    r"^\s*(?:(?:and|also|plus)\s+)?(?:the\s+)?(?P<n1>[a-z][a-z -]{1,40}?)"
+    r"\s+(?:too|as well|also)\s*[.!]*\s*$"
+    r"|^\s*(?:same|likewise)\s+(?:for|with|on)\s+(?:the\s+)?(?P<n2>[a-z][a-z -]{1,40}?)\s*[.!]*\s*$"
+    r"|^\s*(?:and|also|plus)\s+(?:the\s+)?(?P<n3>[a-z][a-z -]{1,40}?)\s*[.!]*\s*$",
+    re.IGNORECASE)
+_WORD_RE = re.compile(r"[a-z][a-z'-]*")
+
 _MAX_TURNS = 64  # bounded transcript; sessions are cheap, memory is not
 
 
@@ -165,6 +181,60 @@ def _surface_words(surface: str) -> str:
     return " ".join(camel_split(surface.replace("preset:", "")))
 
 
+def _last_action(state: SessionState) -> Tuple[List[str], List[str], Optional[str]]:
+    """(direction words, bool words, number text) of the most recent turn
+    that carried an action, read from its RESOLVED text so a chain of
+    follow-ups keeps the original direction."""
+    from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS
+
+    for turn_ in reversed(state.turns):
+        if not turn_.surfaces:
+            continue
+        words = _WORD_RE.findall(turn_.resolved.lower())
+        direction = [w for w in words if w in DIRECTION_WORDS]
+        booleans = [w for w in words if w in BOOL_ON_WORDS or w in BOOL_OFF_WORDS]
+        number = re.search(r"\bto\s+(\d+(?:\.\d+)?%?)", turn_.resolved.lower())
+        if direction or booleans or number:
+            return direction[-1:], booleans[-1:], number.group(1) if number else None
+    return [], [], None
+
+
+def _follow_up(raw: str, state: SessionState) -> Optional[Tuple[str, str]]:
+    """Repeat ("a bit more") and coordination ("and the dock too")
+    follow-ups. None when the input is neither, or when there is no earlier
+    action to repeat — never a guess."""
+    from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS
+
+    if _REPEAT_RE.match(raw):
+        direction, _, _ = _last_action(state)
+        if not direction:
+            return None
+        target = _surface_words(state.last_surfaces[0])
+        return (f"{target} {direction[0]} a bit",
+                f"repeating your last direction ({direction[0]}) on {state.last_surfaces[0]}")
+
+    m = _COORD_RE.match(raw)
+    if not m:
+        return None
+    noun = (m.group("n1") or m.group("n2") or m.group("n3") or "").strip().lower()
+    words = _WORD_RE.findall(noun)
+    cue_vocab = set(DIRECTION_WORDS) | set(BOOL_ON_WORDS) | set(BOOL_OFF_WORDS)
+    # a full request ("and turn off blur") is not a bare noun phrase
+    if not words or len(words) > 3 or any(w in cue_vocab for w in words) \
+            or any(w in {"it", "that", "them", "this", "those"} for w in words):
+        return None
+    direction, booleans, number = _last_action(state)
+    if booleans:
+        composed = f"{booleans[0]} {noun}"
+    elif direction:
+        composed = f"{noun} {direction[0]}"
+    elif number:
+        composed = f"{noun} to {number}"
+    else:
+        return None
+    return composed, f"same action as before applied to: {noun}"
+
+
 def resolve_reference(text: str, state: SessionState) -> Tuple[str, str]:
     """Resolve anaphora/ellipsis against the session. Returns
     ``(resolved_text, note)`` — the note explains what was substituted
@@ -188,6 +258,10 @@ def resolve_reference(text: str, state: SessionState) -> Tuple[str, str]:
         else:
             resolved = _PRONOUN_OBJECT_RE.sub(target, raw, count=1)
         return resolved, f"pronoun resolved to: {', '.join(state.last_surfaces[:2])}"
+
+    follow = _follow_up(raw, state)
+    if follow is not None:
+        return follow
 
     if cue_only:
         target = " ".join(_surface_words(s) for s in state.last_surfaces[:1])
@@ -251,6 +325,12 @@ def resolve_answer(text: str, state: SessionState) -> Tuple[Optional[str], str]:
         return None, ""
     lowered = text.strip().lower()
 
+    # "the dock too" / "same for the dashboard" restate the last ACTION on a
+    # new noun: a new request, never the answer to the open question
+    coord = _COORD_RE.match(lowered)
+    if coord and (coord.group("n1") or coord.group("n2")):
+        return None, ""
+
     if _YES_RE.match(lowered):
         return state.pending_candidates[0], "answered yes — taking the first candidate"
     if _NO_RE.match(lowered):
@@ -266,9 +346,18 @@ def resolve_answer(text: str, state: SessionState) -> Tuple[Optional[str], str]:
     reply_tokens = set(tokenize(lowered))
     if not reply_tokens:
         return None, ""
+    from .lexicon import camel_split
+
     hits: List[str] = []
     for surface in state.pending_candidates:
-        cand_tokens = set(tokenize(_surface_words(surface)))
+        # the curated atoms alone can drop the very word that tells the
+        # candidates apart (setMaxVolume -> "volume services"), so a user
+        # who says "the max one" could never match. Add the setting's own
+        # name words (minus the setter prefix).
+        name_words = [w for w in camel_split(surface.replace("preset:", ""))
+                      if w.lower() not in ("set", "preset")]
+        cand_tokens = (set(tokenize(_surface_words(surface)))
+                       | set(tokenize(" ".join(name_words))))
         if reply_tokens & cand_tokens:
             hits.append(surface)
     if len(hits) == 1:

@@ -50,6 +50,44 @@ class LexiconTests(unittest.TestCase):
     def test_levenshtein_cap_early_exit(self):
         self.assertEqual(lexicon.levenshtein("aaaa", "bbbb", cap=2), 3)
 
+    def test_damerau_counts_adjacent_swap_as_one_edit(self):
+        # plain Levenshtein charges a swap two edits; Damerau (OSA) one
+        self.assertEqual(lexicon.levenshtein("soudns", "sounds"), 2)
+        self.assertEqual(lexicon.damerau_levenshtein("soudns", "sounds"), 1)
+        self.assertEqual(lexicon.damerau_levenshtein("ab", "ba"), 1)
+        # everything that is not a swap agrees with plain Levenshtein
+        for a, b in (("kitten", "sitting"), ("transparncy", "transparency"),
+                     ("bar", "bar"), ("", "abc"), ("dock", "docks")):
+            self.assertEqual(lexicon.damerau_levenshtein(a, b),
+                             lexicon.levenshtein(a, b))
+
+    def test_damerau_cap_early_exit_and_symmetry(self):
+        self.assertEqual(lexicon.damerau_levenshtein("aaaa", "bbbb", cap=2), 3)
+        self.assertEqual(lexicon.damerau_levenshtein("abcd", "badc", cap=1), 2)
+        self.assertEqual(lexicon.damerau_levenshtein("launhcer", "launcher", cap=1), 1)
+        for a, b in (("soudns", "sounds"), ("abcd", "badc"), ("sidbear", "sidebar")):
+            self.assertEqual(lexicon.damerau_levenshtein(a, b),
+                             lexicon.damerau_levenshtein(b, a))
+
+    def test_router_typo_fix_repairs_transposed_letters(self):
+        from assistant.core.router import _typo_fix
+        vocab = ["launcher", "dashboard", "sidebar", "sounds", "volume"]
+        for typo, want in (("launhcer", "launcher"), ("dashobard", "dashboard"),
+                           ("sidbear", "sidebar"), ("soudns", "sounds"),
+                           ("volmue", "volume")):
+            fixed, evidence = _typo_fix(f"hide the {typo}", vocab)
+            self.assertEqual(fixed, f"hide the {want}")
+            self.assertTrue(any("edit distance 1" in e for e in evidence))
+
+    def test_router_typo_fix_still_abstains_on_noise_and_ambiguity(self):
+        from assistant.core.router import _typo_fix
+        # noise is left alone, short words are never touched
+        self.assertEqual(_typo_fix("flurb the thing", ["blur", "thing"])[0],
+                         "flurb the thing")
+        # two vocabulary words equally close -> ambiguous -> untouched
+        fixed, _ = _typo_fix("farely", ["barely", "rarely"])
+        self.assertEqual(fixed, "farely")
+
     def test_jaro_winkler_bounds(self):
         self.assertEqual(lexicon.jaro_winkler("dock", "dock"), 1.0)
         self.assertEqual(lexicon.jaro_winkler("", ""), 1.0)

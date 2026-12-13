@@ -123,6 +123,36 @@ def levenshtein(a: str, b: str, cap: Optional[int] = None) -> int:
     return prev[-1]
 
 
+def damerau_levenshtein(a: str, b: str, cap: Optional[int] = None) -> int:
+    """Optimal-string-alignment edit distance: Levenshtein plus ONE-step
+    adjacent transposition (``"soudns" -> "sounds"`` is 1, not 2).
+
+    Plain Levenshtein charges a swapped pair two edits, so a distance-1
+    typo gate can never see the single most common real typing error.
+    ``cap`` stops early once the distance provably exceeds it (returns
+    ``cap + 1``); the transposition term looks back two rows, so the
+    early exit requires BOTH of the last two rows to be over the cap.
+    Pure and deterministic; Damerau 1964, restricted (OSA) variant."""
+    if a == b:
+        return 0
+    if cap is not None and abs(len(a) - len(b)) > cap:
+        return cap + 1
+    prev2: List[int] = []
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, start=1):
+            cost = 0 if ca == cb else 1
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                v = min(v, prev2[j - 2] + 1)
+            cur[j] = v
+        if cap is not None and min(cur) > cap and min(prev) > cap:
+            return cap + 1
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
 def jaro(a: str, b: str) -> float:
     """Jaro similarity (0..1). Standard definition: match window, ordered
     transposition count, ``(m/|a| + m/|b| + (m-t)/m) / 3``."""

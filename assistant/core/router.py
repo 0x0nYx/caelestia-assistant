@@ -64,6 +64,7 @@ from .lexicon import (
     DIRECTION_WORDS,
     SYNONYMS,
     camel_split,
+    damerau_levenshtein,
     levenshtein,
     ngram_similarity,
     stem,
@@ -544,7 +545,9 @@ _WORD_SPLIT_RE = re.compile(r"[a-z]+")
 def _typo_fix(text: str, vocab: Sequence[str], max_distance: int = 1) -> Tuple[str, List[str]]:
     """Bounded-edit-distance query correction against the indexed
     vocabulary. Distance is deliberately 1 (the dominant real-typo case,
-    "transparncy" -> "transparency") and words shorter than 5 characters
+    "transparncy" -> "transparency") and an adjacent swap ("soudns" ->
+    "sounds") counts as ONE edit (Damerau), not two — transposition is
+    the commonest typing error and plain Levenshtein could not see it. Words shorter than 5 characters
     are never touched — at distance 2 short garbage words start matching
     real vocabulary ("flurb" -> "blur") and the router would route pure
     noise. Only replaces a word when the correction is UNIQUE (ambiguous
@@ -565,7 +568,7 @@ def _typo_fix(text: str, vocab: Sequence[str], max_distance: int = 1) -> Tuple[s
         for cand in vocab:
             if abs(len(cand) - len(word)) > max_distance:
                 continue
-            d = levenshtein(word, cand, cap=max_distance)
+            d = damerau_levenshtein(word, cand, cap=max_distance)
             if d <= max_distance:
                 candidates.append((d, cand))
         if len(candidates) == 1:

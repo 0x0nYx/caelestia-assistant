@@ -88,6 +88,18 @@ class LexiconTests(unittest.TestCase):
         fixed, _ = _typo_fix("farely", ["barely", "rarely"])
         self.assertEqual(fixed, "farely")
 
+    def test_router_typo_fix_probes_the_stem_of_typod_plurals(self):
+        from assistant.core.router import _typo_fix
+        # the index stores stems: "soudns" is 2 edits from "sound" raw
+        # but 1 edit once stemmed ("soudn")
+        for typo, want in (("soudns", "sound"), ("badegs", "badge"),
+                           ("notifiactions", "notification")):
+            fixed, evidence = _typo_fix(f"hide {typo}", [want, "unrelated"])
+            self.assertEqual(fixed, f"hide {want}")
+            self.assertTrue(evidence)
+        # stemming never lets a short word slip into the typo zone
+        self.assertEqual(_typo_fix("flurbs", ["blur"])[0], "flurbs")
+
     def test_jaro_winkler_bounds(self):
         self.assertEqual(lexicon.jaro_winkler("dock", "dock"), 1.0)
         self.assertEqual(lexicon.jaro_winkler("", ""), 1.0)

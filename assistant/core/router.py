@@ -564,13 +564,26 @@ def _typo_fix(text: str, vocab: Sequence[str], max_distance: int = 1) -> Tuple[s
         if word in vocab_set or stem(word) in vocab_set or len(word) <= 4:
             fixed.append(word)
             continue
+        # The index stores STEMS, so a typo'd plural ("soudns", "badegs")
+        # sits two edits from its target when measured raw but one edit
+        # from it once stemmed ("soudn" -> "sound"). Probe both forms; a
+        # probe must still be >= 5 chars so stemming can never shrink a
+        # word into the short-garbage zone the guard above protects.
+        probes = [word]
+        stemmed = stem(word)
+        if stemmed != word and len(stemmed) >= 5:
+            probes.append(stemmed)
         candidates: List[Tuple[int, str]] = []
         for cand in vocab:
-            if abs(len(cand) - len(word)) > max_distance:
-                continue
-            d = damerau_levenshtein(word, cand, cap=max_distance)
-            if d <= max_distance:
-                candidates.append((d, cand))
+            best_d = max_distance + 1
+            for probe in probes:
+                if abs(len(cand) - len(probe)) > max_distance:
+                    continue
+                d = damerau_levenshtein(probe, cand, cap=max_distance)
+                if d < best_d:
+                    best_d = d
+            if best_d <= max_distance:
+                candidates.append((best_d, cand))
         if len(candidates) == 1:
             best = candidates[0][1]
             evidence.append(f"typo: {word} -> {best} (edit distance {candidates[0][0]})")

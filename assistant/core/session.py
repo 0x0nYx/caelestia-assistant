@@ -115,6 +115,10 @@ class SessionState:
             "last_surfaces": self.last_surfaces,
             "pending_question": self.pending_question,
             "pending_candidates": self.pending_candidates,
+            # the request the open question is ABOUT: without it a bridge
+            # round-trip answers "the second one" with the bare surface
+            # words and silently drops the user's direction/number
+            "pending_resolved_text": self.pending_resolved_text,
             "pending_plan": self.pending_plan,
         }
 
@@ -137,6 +141,7 @@ class SessionState:
             str(data["pending_question"]) if data.get("pending_question") else None
         )
         state.pending_candidates = [str(c) for c in data.get("pending_candidates", []) or []]
+        state.pending_resolved_text = str(data.get("pending_resolved_text") or "")
         state.pending_plan = data.get("pending_plan") if isinstance(
             data.get("pending_plan"), dict) else None
         return state

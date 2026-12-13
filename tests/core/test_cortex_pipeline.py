@@ -178,6 +178,31 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(restored.turns), len(state.turns))
         self.assertEqual(restored.last_surfaces, state.last_surfaces)
 
+    def test_pending_question_context_survives_a_bridge_round_trip(self):
+        # The QML bridge hands the session back and forth as a dict every
+        # turn. The request an open question is ABOUT must travel with it,
+        # or "the second one" is routed from the bare surface words and the
+        # user's own direction ("smaller") is silently dropped.
+        direct = SessionState()
+        session_turn("make notifications smaller", direct)
+        self.assertTrue(direct.pending_candidates)
+        self.assertEqual(direct.pending_resolved_text, "make notifications smaller")
+
+        restored = SessionState.from_dict(direct.to_dict())
+        self.assertEqual(restored.pending_resolved_text, direct.pending_resolved_text)
+
+        a = session_turn("the second one", direct)
+        b = session_turn("the second one", restored)
+        self.assertEqual(a.mode, "answer")
+        self.assertEqual(b.resolved_text, a.resolved_text)
+        self.assertIn("smaller", b.resolved_text)
+
+    def test_legacy_session_dict_without_pending_text_still_loads(self):
+        legacy = {"turns": [], "last_surfaces": [], "pending_question": None,
+                  "pending_candidates": [], "pending_plan": None}
+        restored = SessionState.from_dict(legacy)
+        self.assertEqual(restored.pending_resolved_text, "")
+
 
 class MemoryTests(unittest.TestCase):
     def _episodes(self):

@@ -152,8 +152,9 @@ class GoldenTableTests(unittest.TestCase):
 
     def test_core_names_are_the_only_noun_tools(self) -> None:
         noun_tools = [s.name for s in TOOL_SPECS if s.nouns]
-        # setDefaultExpireTimeout gained nouns in the 2026-10-24 upstream
-        # benchmark sync (fix: synchronize 261-tool corpus ...)
+        # setDefaultExpireTimeout gained parser nouns ("notification timeout")
+        # in the 2026-10-24 tool-corpus sync (cc77927); it is the one noun tool
+        # outside the 18 core tools.
         self.assertEqual(sorted(noun_tools),
                          sorted(CORE_TOOL_NAMES + ("setDefaultExpireTimeout",)))
 

@@ -233,6 +233,8 @@ class ReviewBatchTests(unittest.TestCase):
         from assistant.core.router import DEFAULT_STATE
         # the review gate mirrors the router's own cutoffs (router.py values)
         self.assertEqual(DEFAULT_STATE.min_score, 0.30)
+        # 0.09 since the 2026-10-24 benchmark sync (cc77927 raised the router
+        # default from 0.06); core.guard keeps its own, separate 0.06 default.
         self.assertEqual(DEFAULT_STATE.min_margin, 0.09)
 
 

@@ -110,6 +110,7 @@ one has a pure-Python fallback pinned to identical results by tests.
 caelestia-assist diagnose FILE        # troubleshooting rules (Layer 1)
 caelestia-assist settings "..."       # NL settings (dry-run by default)
 caelestia-assist ask "text"           # rules -> retrieval -> optional cloud
+caelestia-assist watch [--record]     # proactive read-only pass: only what needs attention
 caelestia-assist eval [--json]        # the measurement arena
 caelestia-assist --help               # every verb, honestly described
 ```

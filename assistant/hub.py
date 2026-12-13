@@ -11,6 +11,7 @@
   caelestia-assist chat | route "text"              learned cortex routing (confirmation-gated)
   caelestia-assist cortex report|recall|...         learning/memory dashboard
   caelestia-assist inbox list|approve|reject        unified pending-decisions inbox (four sources)
+  caelestia-assist watch [--record] [--json]        proactive read-only pass: what deserves attention
   caelestia-assist why [<id>|--engine ...]          one explainer over every engine's own output
   caelestia-assist do "anything"                    genius: universal intelligence layer
   caelestia-assist genius <command> ...             direct domain access (math/stats/...)
@@ -69,6 +70,10 @@ ROUTES = {
     # the unified pending-decisions inbox: one ranked view over the
     # ledger, gap clusters, the pending plan and agent consents
     "inbox": ("assistant.core.inbox:main", False),
+    # the proactive tier: a read-only pass that reports only what
+    # deserves attention (--record appends one sample to the
+    # assistant's OWN history file; the only write it can make)
+    "watch": ("assistant.core.watch:main", False),
     # one `why` over every engine's own explanation output (walks back
     # through whichever engine produced the last surfaced item)
     "why": ("assistant.core.explain_unified:main", False),

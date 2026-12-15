@@ -28,9 +28,10 @@ as arguments and are clock-free and filesystem-free by construction.
 
 from __future__ import annotations
 
-import glob
-import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from assistant.capabilities.diagnostics import telemetry
 
 __all__ = ["LOW_BATTERY_PCT", "read_power_state", "recommend_contextual",
            "render_lines"]
@@ -41,33 +42,23 @@ _POWER_GLOB = "/sys/class/power_supply/BAT*"
 
 
 def read_power_state(root_glob: str = _POWER_GLOB) -> Optional[Dict[str, Any]]:
-    """One read-only pass over /sys/class/power_supply (or an injected
-    root for tests). Returns {"percent": float|None, "charging": bool,
-    "source": str} or None when no battery is present (honest: a
-    desktop has no battery and gets no battery advice)."""
-    paths = sorted(glob.glob(root_glob))
-    if not paths:
+    """Use diagnostics.telemetry's canonical battery reader.
+
+    root_glob remains injectable (for example /tmp/fixture/BAT*); the
+    shared reader receives the corresponding capacity-file glob.
+    """
+    battery = telemetry.read_battery(root_glob.rstrip("/") + "/capacity")
+    rows = battery.get("batteries", [])
+    if not rows:
         return None
-    bat = paths[0]
-    percent: Optional[float] = None
-    charging = False
-    try:
-        cap_path = os.path.join(bat, "capacity")
-        if os.path.exists(cap_path):
-            percent = float(open(cap_path, encoding="utf-8").read().strip())
-        status_path = os.path.join(bat, "status")
-        if os.path.exists(status_path):
-            charging = ("Charging" in
-                        open(status_path, encoding="utf-8").read())
-        else:
-            # ucdavis-style: use charging/current_now sign as a fallback
-            online = os.path.join(bat, "online")
-            if os.path.exists(online):
-                charging = open(online, encoding="utf-8").read().strip() == "1"
-    except (OSError, ValueError):
-        return {"percent": None, "charging": False,
-                "source": bat, "error": "unreadable"}
-    return {"percent": percent, "charging": charging, "source": bat}
+    first = rows[0]
+    return {
+        "percent": float(first["capacity_pct"]),
+        "charging": bool(first["charging"]),
+        "source": str(Path(first["path"]).parent),
+    }
+
+
 
 
 def _power_findings(power: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -104,6 +104,9 @@ class TelemetryFixtureTests(unittest.TestCase):
         thermal = telemetry.read_thermal(t["thermal_globs"][0])
         self.assertTrue(thermal["available"])
         self.assertEqual(thermal["zones"][0]["temp_c"], 62.0)
+        self.assertEqual(thermal["zones"][0]["temp_mc"], 62_000)
+        self.assertEqual(battery["batteries"][0]["status"], "discharging")
+        self.assertFalse(battery["batteries"][0]["charging"])
 
     def test_multi_battery_multi_zone_layouts(self):
         t = fixtures.telemetry_tree(

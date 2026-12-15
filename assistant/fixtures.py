@@ -104,10 +104,12 @@ def telemetry_tree(directory: PathLike,
                    mem_total_kb: int = 16_000_000,
                    mem_available_kb: int = 8_000_000,
                    batteries: Optional[Dict[str, int]] = None,
-                   thermal_zones: Optional[Dict[str, int]] = None,
+                   thermal_zones: Optional[Dict[str, Any]] = None,
+                   battery_status: Optional[Dict[str, str]] = None,
                    ) -> Dict[str, Any]:
     """A fake /proc + /sys snapshot tree: exactly the file shapes the
-    read-only probes in diagnostics/telemetry.py parse. Default
+    read-only probes in diagnostics/telemetry.py parse. Battery status
+    defaults to Discharging and can be overridden per battery. Default
     values describe a calm, on-battery, mildly-warm laptop. Returns
     {"proc": <dir>, "sys": <dir>, "loadavg": path, "meminfo": path,
     "battery_globs": ["<dir>/BAT*/capacity", ...], "thermal_globs":
@@ -136,6 +138,8 @@ def telemetry_tree(directory: PathLike,
         bat = supply / name
         bat.mkdir(parents=True, exist_ok=True)
         (bat / "capacity").write_text(f"{pct}\n", encoding="utf-8")
+        status = (battery_status or {}).get(name, "Discharging")
+        (bat / "status").write_text(f"{status}\n", encoding="utf-8")
     battery_globs.append(str(supply / "*" / "capacity"))
     thermal_globs: List[str] = []
     thermal = sysdir / "class" / "thermal"

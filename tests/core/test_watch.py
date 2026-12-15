@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from assistant import fixtures
 from assistant.core import watch
 
 T0 = 1_800_000_000
@@ -31,30 +32,44 @@ def samples(bat=None, temp=None, chg=False, step=1800, start=T0):
 
 
 class ProbeTests(unittest.TestCase):
-    def _sysfs(self, files):
-        root = Path(tempfile.mkdtemp())
-        for rel, text in files.items():
-            p = root / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text)
-        return root
+    def _tree(self, **kwargs):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return fixtures.telemetry_tree(tmp.name, **kwargs)
 
-    def test_battery_probe(self):
-        root = self._sysfs({"BAT0/capacity": "73\n", "BAT0/status": "Discharging\n"})
-        self.assertEqual(watch.read_battery(str(root)), {"pct": 73.0, "charging": False})
-        root = self._sysfs({"BAT0/capacity": "99", "BAT0/status": "Charging"})
-        self.assertTrue(watch.read_battery(str(root))["charging"])
+    def test_battery_probe_uses_shared_telemetry_and_full_means_charging(self):
+        tree = self._tree(
+            batteries={"BAT0": 73},
+            battery_status={"BAT0": "Discharging"})
+        self.assertEqual(
+            watch.read_battery(tree["battery_globs"][0]),
+            {"pct": 73.0, "charging": False})
+
+        full = self._tree(
+            batteries={"BAT0": 99},
+            battery_status={"BAT0": "Full"})
+        self.assertEqual(
+            watch.read_battery(full["battery_globs"][0]),
+            {"pct": 99.0, "charging": True})
 
     def test_probes_degrade_to_none(self):
-        self.assertIsNone(watch.read_battery("/nonexistent/path"))
-        self.assertIsNone(watch.read_thermal("/nonexistent/path"))
-        junk = self._sysfs({"BAT0/capacity": "not-a-number"})
-        self.assertIsNone(watch.read_battery(str(junk)))
+        self.assertIsNone(watch.read_battery("/nonexistent/*/capacity"))
+        self.assertIsNone(watch.read_thermal("/nonexistent/*/temp"))
+        tree = self._tree(batteries={"BAT0": 73})
+        capacity = Path(tree["battery_globs"][0].replace("*", "BAT0"))
+        capacity.write_text("not-a-number\n", encoding="utf-8")
+        self.assertIsNone(watch.read_battery(tree["battery_globs"][0]))
 
     def test_thermal_probe_takes_the_hottest_zone(self):
-        root = self._sysfs({"thermal_zone0/temp": "51000", "thermal_zone1/temp": "67500",
-                            "thermal_zone2/temp": "oops"})
-        self.assertEqual(watch.read_thermal(str(root)), 67500.0)
+        tree = self._tree(thermal_zones={
+            "thermal_zone0": 51000,
+            "thermal_zone1": 67500,
+            "thermal_zone2": "oops",
+        })
+        self.assertEqual(watch.read_thermal(tree["thermal_globs"][0]), 67500.0)
+
+
+
 
 
 class HistoryTests(unittest.TestCase):
@@ -69,10 +84,29 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows[-1]["t"], T0 + watch.MAX_SAMPLES + 9)
         self.assertFalse(path.with_name(path.name + ".tmp").exists())
 
-    def test_corrupt_file_reads_as_empty(self):
+    def test_corrupt_file_reads_as_empty_with_reason(self):
         path = Path(tempfile.mkdtemp()) / "h.json"
-        path.write_text("{not json")
-        self.assertEqual(watch.History(path).load(), [])
+        path.write_text("{not json", encoding="utf-8")
+        history = watch.History(path)
+        self.assertEqual(history.load(), [])
+        self.assertEqual(history.invalid_reasons[0]["source"], "history")
+
+    def test_malformed_numeric_history_is_ignored_with_reason(self):
+        path = Path(tempfile.mkdtemp()) / "h.json"
+        path.write_text(json.dumps({"samples": [
+            {"t": T0, "bat": 80, "chg": False, "temp": 50000},
+            {"t": T0 + 1800, "bat": "eighty", "chg": False, "temp": 51000},
+            {"t": T0 + 3600, "bat": 76, "chg": False, "temp": 52000},
+            {"t": T0 + 5400, "bat": 74, "chg": False, "temp": 53000},
+        ]}), encoding="utf-8")
+        history = watch.History(path)
+        rows = history.load()
+        self.assertIsNone(rows[1]["bat"])
+        self.assertTrue(any(item["source"] == "battery"
+                            for item in history.invalid_reasons))
+        values, _, reason = watch.regular_series(rows, "bat")
+        self.assertIsNone(values)
+        self.assertIn("usable sample", reason)
 
 
 class RegularSeriesTests(unittest.TestCase):
@@ -143,8 +177,10 @@ class ObserveTests(unittest.TestCase):
         ]}
         rep = watch.observe(audit=audit)
         sev = [o["severity"] for o in rep["observations"]]
-        self.assertEqual(sev, [watch.CRITICAL, watch.WARN])
+        self.assertEqual(sev, [watch.CRITICAL, watch.CRITICAL, watch.WARN])
         self.assertTrue(rep["attention"])
+        self.assertTrue(any(o["headline"] == "config: config-readable"
+                            for o in rep["observations"]))
 
     def test_inbox_is_informational_only(self):
         rep = watch.observe(inbox_items=[{"id": "ledger:1", "title": "tighten bar"},
@@ -153,6 +189,12 @@ class ObserveTests(unittest.TestCase):
         self.assertIn("2 decisions", rep["observations"][0]["headline"])
         self.assertFalse(rep["attention"])
         self.assertEqual(watch.observe(inbox_items=[])["observations"], [])
+
+    def test_inbox_failure_is_reported_as_a_skipped_check(self):
+        report = watch.observe(inbox_error="OSError: unreadable ledger")
+        self.assertTrue(any(
+            item["source"] == "inbox" and "unreadable ledger" in item["reason"]
+            for item in report["skipped"]))
 
     def test_ordering_is_severity_first(self):
         rep = watch.observe(
@@ -174,9 +216,9 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(lines[0], "nothing needs your attention.")
         self.assertTrue(any("not checked: battery" in l for l in lines))
 
-    def test_findings_render_with_suggestion(self):
+    def test_findings_render_with_suggestion_and_singular_form(self):
         text = "\n".join(watch.render(watch.observe(samples(bat=[70, 60, 50, 40]))))
-        self.assertIn("I noticed", text)
+        self.assertIn("1 thing I noticed", text)
         self.assertIn("SUGGESTED_NOT_EXECUTED", text)
 
 
@@ -221,6 +263,39 @@ class CliTests(unittest.TestCase):
                                 "--file", "/nonexistent/shell.json"])
         self.assertIn("no battery or thermal sensor", out)
         self.assertFalse(hist.exists())
+
+    def test_record_failure_does_not_abort_the_watch_pass(self):
+        hist = Path(tempfile.mkdtemp()) / "h.json"
+        with mock.patch.object(watch, "read_battery",
+                               return_value={"pct": 61.0, "charging": False}), \
+                mock.patch.object(watch, "read_thermal", return_value=55000.0), \
+                mock.patch.object(Path, "mkdir", side_effect=OSError("read-only")):
+            code, out = self._run(["--record", "--history", str(hist), "--no-inbox",
+                                   "--file", "/nonexistent/shell.json"])
+        self.assertEqual(code, 0)
+        self.assertIn("history recording", out)
+        self.assertIn("read-only", out)
+
+    def test_cli_reports_malformed_history_instead_of_crashing(self):
+        hist = Path(tempfile.mkdtemp()) / "h.json"
+        hist.write_text(json.dumps({"samples": [
+            {"t": T0, "bat": "eighty", "chg": False, "temp": None},
+        ]}), encoding="utf-8")
+        code, out = self._run(["--history", str(hist), "--no-inbox",
+                               "--file", "/nonexistent/shell.json"])
+        self.assertEqual(code, 0)
+        self.assertIn("invalid battery percentage", out)
+
+    def test_cli_reports_inbox_failure(self):
+        from assistant.core import inbox
+        with mock.patch.object(inbox, "build_inbox",
+                               side_effect=OSError("ledger unreadable")):
+            code, out = self._run(["--history",
+                                   str(Path(tempfile.mkdtemp()) / "h.json"),
+                                   "--file", "/nonexistent/shell.json"])
+        self.assertEqual(code, 0)
+        self.assertIn("not checked: inbox", out)
+        self.assertIn("ledger unreadable", out)
 
     def test_json_shape_and_end_to_end_alert(self):
         hist = Path(tempfile.mkdtemp()) / "h.json"

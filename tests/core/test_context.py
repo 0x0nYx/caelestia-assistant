@@ -23,17 +23,18 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
+from assistant import fixtures
 from assistant.capabilities.brain.prefs import PreferenceModel
 from assistant.core import context as context_mod
 from assistant.core import cli as cortex_cli
 
 
 def _fake_sysroot(tmp: Path, percent: str = "14", status: str = "Discharging"):
-    bat = tmp / "BAT0"
-    bat.mkdir(parents=True, exist_ok=True)
-    (bat / "capacity").write_text(percent + "\n", encoding="utf-8")
-    (bat / "status").write_text(status + "\n", encoding="utf-8")
-    return str(tmp / "BAT*")
+    tree = fixtures.telemetry_tree(
+        tmp, batteries={"BAT0": int(percent)},
+        battery_status={"BAT0": status})
+    return str(Path(tree["sys"]) / "class" / "power_supply" / "BAT*")
+
 
 
 class PowerProbeTests(unittest.TestCase):
@@ -71,6 +72,15 @@ class PowerProbeTests(unittest.TestCase):
             power = context_mod.read_power_state(root)
         view = context_mod.recommend_contextual(power=power)
         self.assertEqual(view["findings"], [])
+
+    def test_full_status_is_consistently_treated_as_charging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _fake_sysroot(Path(tmp), percent="18", status="Full")
+            power = context_mod.read_power_state(root)
+        self.assertTrue(power["charging"])
+        view = context_mod.recommend_contextual(power=power)
+        self.assertEqual(view["findings"][0]["kind"], "battery_low_charging")
+        self.assertFalse(any(f.get("command") for f in view["findings"]))
 
     def test_unreadable_battery_is_reported(self) -> None:
         power = {"percent": None, "charging": False,

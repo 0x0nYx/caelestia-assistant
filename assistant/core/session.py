@@ -12,18 +12,21 @@ request... Apply these changes?") need a session that remembers:
 - the running transcript (bounded, serializable) for ``--json``
   machine mode and for memory.py's episodic store.
 
-Resolution rules (all deterministic, all pure):
+Resolution rules (all deterministic, all pure), in precedence order:
 
-1. ANSWER MODE — when the previous turn ended AMBIGUOUS and the input
-   is a short reply (yes/no, an ordinal, or a noun that matches one of
-   the pending candidates' vocabulary), resolve the pending question
-   instead of routing afresh.
-2. ANAPHORA — a leading pronoun ("it", "that", "them", "the same
-   thing") is replaced by the last-discussed surface's user-facing
-   name atoms.
-3. ELLIPSIS — an input that carries cues (direction/bool/position/
-   number) but no addressable noun re-attaches to the last surface
-   ("a bit smaller" after discussing the dock -> "dock smaller").
+1. ANSWER MODE — a short yes/no, ordinal, or uniquely matching candidate
+   name answers an open AMBIGUOUS question before fresh-request routing.
+   Coordination phrases are explicitly excluded from this mode.
+2. ANAPHORA — a leading or settings-object pronoun ("it", "that", "them",
+   "the same thing") resolves to the last-discussed surface names.
+3. REPEAT — "a bit more", "even further", or "again" repeats the last
+   direction on the last surface; without an earlier direction it abstains.
+4. COORDINATION — "and the dock too", "same for the dock", and "and the
+   dock" apply the last action to a new noun. Boolean state takes
+   precedence over direction, which takes precedence over numeric "to N";
+   a full request is not captured as a noun.
+5. ELLIPSIS — direction/bool/position/number cues with no addressable noun
+   reattach to the last surface ("a bit smaller" -> "dock smaller").
 
 The session NEVER writes; it produces resolved text + bookkeeping.
 The pipeline and the CLI gates (``--apply``, ``--confirm``, ledger
@@ -36,7 +39,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from .router import RouteResult, RouterState, DEFAULT_STATE, route
+from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS, camel_split, stem
+from .router import RouteResult, RouterState, DEFAULT_STATE, route, extract_cues
 
 # ---------------------------------------------------------------------------
 # Grammar.
@@ -79,6 +83,19 @@ _COORD_RE = re.compile(
     r"|^\s*(?:and|also|plus)\s+(?:the\s+)?(?P<n3>[a-z][a-z -]{1,40}?)\s*[.!]*\s*$",
     re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-z][a-z'-]*")
+
+
+def _coordinated_noun(raw: str) -> Optional[str]:
+    """Extract the noun phrase from any supported coordination form."""
+    match = _COORD_RE.match(raw)
+    if not match:
+        return None
+    for group in ("n1", "n2", "n3"):
+        noun = match.group(group)
+        if noun:
+            return noun.strip().lower()
+    return None
+
 
 _MAX_TURNS = 64  # bounded transcript; sessions are cheap, memory is not
 
@@ -176,8 +193,6 @@ def _surface_words(surface: str) -> str:
     spec = tool_by_name(surface)
     if spec is not None:
         return " ".join(tool_atoms(spec)) or surface
-    from .lexicon import camel_split
-
     return " ".join(camel_split(surface.replace("preset:", "")))
 
 
@@ -185,8 +200,6 @@ def _last_action(state: SessionState) -> Tuple[List[str], List[str], Optional[st
     """(direction words, bool words, number text) of the most recent turn
     that carried an action, read from its RESOLVED text so a chain of
     follow-ups keeps the original direction."""
-    from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS
-
     for turn_ in reversed(state.turns):
         if not turn_.surfaces:
             continue
@@ -200,11 +213,7 @@ def _last_action(state: SessionState) -> Tuple[List[str], List[str], Optional[st
 
 
 def _follow_up(raw: str, state: SessionState) -> Optional[Tuple[str, str]]:
-    """Repeat ("a bit more") and coordination ("and the dock too")
-    follow-ups. None when the input is neither, or when there is no earlier
-    action to repeat — never a guess."""
-    from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS
-
+    """Repeat the prior direction or coordinate its last action to a new noun."""
     if _REPEAT_RE.match(raw):
         direction, _, _ = _last_action(state)
         if not direction:
@@ -213,13 +222,12 @@ def _follow_up(raw: str, state: SessionState) -> Optional[Tuple[str, str]]:
         return (f"{target} {direction[0]} a bit",
                 f"repeating your last direction ({direction[0]}) on {state.last_surfaces[0]}")
 
-    m = _COORD_RE.match(raw)
-    if not m:
+    noun = _coordinated_noun(raw)
+    if noun is None:
         return None
-    noun = (m.group("n1") or m.group("n2") or m.group("n3") or "").strip().lower()
     words = _WORD_RE.findall(noun)
     cue_vocab = set(DIRECTION_WORDS) | set(BOOL_ON_WORDS) | set(BOOL_OFF_WORDS)
-    # a full request ("and turn off blur") is not a bare noun phrase
+    # A full request (for example, "and turn off blur") is not a bare noun phrase.
     if not words or len(words) > 3 or any(w in cue_vocab for w in words) \
             or any(w in {"it", "that", "them", "this", "those"} for w in words):
         return None
@@ -233,6 +241,8 @@ def _follow_up(raw: str, state: SessionState) -> Optional[Tuple[str, str]]:
     else:
         return None
     return composed, f"same action as before applied to: {noun}"
+
+
 
 
 def resolve_reference(text: str, state: SessionState) -> Tuple[str, str]:
@@ -276,8 +286,6 @@ def _has_cues_only(text: str) -> bool:
     "a bit smaller", "more", "to the left", "0.8". Compares STEMS — the
     tokenizer stems both sides, so the cue vocabulary must be stemmed
     too ("smaller" -> "small")."""
-    from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS, stem
-    from .router import extract_cues
     from .vectorize import tokenize
 
     cues = extract_cues(text)
@@ -327,8 +335,7 @@ def resolve_answer(text: str, state: SessionState) -> Tuple[Optional[str], str]:
 
     # "the dock too" / "same for the dashboard" restate the last ACTION on a
     # new noun: a new request, never the answer to the open question
-    coord = _COORD_RE.match(lowered)
-    if coord and (coord.group("n1") or coord.group("n2")):
+    if _coordinated_noun(lowered) is not None:
         return None, ""
 
     if _YES_RE.match(lowered):
@@ -346,8 +353,6 @@ def resolve_answer(text: str, state: SessionState) -> Tuple[Optional[str], str]:
     reply_tokens = set(tokenize(lowered))
     if not reply_tokens:
         return None, ""
-    from .lexicon import camel_split
-
     hits: List[str] = []
     for surface in state.pending_candidates:
         # the curated atoms alone can drop the very word that tells the

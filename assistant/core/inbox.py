@@ -76,7 +76,7 @@ from assistant.capabilities.brain.preset_bandit import NamedBandit
 from . import dispatch as dispatch_mod
 from .plans import PlanCache
 
-__all__ = ["SOURCE_ORDER", "Inbox", "collect_items", "main"]
+__all__ = ["SOURCE_ORDER", "Inbox", "build_inbox", "collect_items", "main"]
 
 # Stable tie-break order for items whose composed score is identical:
 # ledger decisions first (they gate real writes), then gap clusters,
@@ -449,11 +449,15 @@ def _add_common(p: argparse.ArgumentParser) -> None:
                    help="target shell.json for plan-item applies")
 
 
-def _build(ledger: Optional[str], state: Optional[str],
-           pending_plan: Optional[str]) -> Inbox:
-    state_path = Path(state) if state else (
-        brain_state.resolve_path() if state is None else None)
-    from assistant.capabilities.brain.cli import DEFAULT_LEDGER  # the canonical path
+def build_inbox(ledger: Optional[str] = None, state: Optional[str] = None,
+                pending_plan: Optional[str] = None) -> Inbox:
+    """Construct the inbox with the canonical paths used by the CLI.
+
+    Public so read-only consumers such as watch do not depend on a private
+    CLI helper or duplicate the default path wiring.
+    """
+    state_path = Path(state) if state else brain_state.resolve_path()
+    from assistant.capabilities.brain.cli import DEFAULT_LEDGER
     return Inbox(ledger or DEFAULT_LEDGER,
                  state_path,
                  Path(pending_plan) if pending_plan else None)
@@ -497,7 +501,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "(backed-up, gated) write; default is the "
                              "dry-run preview")
     args = ap.parse_args(argv)
-    inbox = _build(args.ledger, args.state, args.pending_plan)
+    inbox = build_inbox(args.ledger, args.state, args.pending_plan)
     if args.cmd in ("list", "ranked"):
         items = inbox.items(goal=args.goal)
         lines = _render(items)

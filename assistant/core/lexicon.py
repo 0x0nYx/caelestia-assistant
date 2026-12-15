@@ -129,9 +129,11 @@ def damerau_levenshtein(a: str, b: str, cap: Optional[int] = None) -> int:
 
     Plain Levenshtein charges a swapped pair two edits, so a distance-1
     typo gate can never see the single most common real typing error.
-    ``cap`` stops early once the distance provably exceeds it (returns
-    ``cap + 1``); the transposition term looks back two rows, so the
-    early exit requires BOTH of the last two rows to be over the cap.
+    ``cap`` stops early once the distance provably exceeds it; the
+    returned value on that path is greater than ``cap`` but is not
+    necessarily exactly ``cap + 1``. The transposition term looks back
+    two rows, so the early exit requires BOTH of the last two rows to be
+    over the cap.
     Pure and deterministic; Damerau 1964, restricted (OSA) variant."""
     if a == b:
         return 0

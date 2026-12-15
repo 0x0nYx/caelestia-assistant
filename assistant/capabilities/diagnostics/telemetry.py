@@ -87,6 +87,11 @@ def read_meminfo(path: PathLike = "/proc/meminfo") -> Dict[str, Any]:
 
 
 def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Dict[str, Any]:
+    """Read battery capacity and charging state through the canonical probe.
+
+    Full is charging, discharging/not-charging are not; unfamiliar or absent
+    status values fall back to the battery's optional online flag.
+    """
     rows: List[Dict[str, Any]] = []
     for path in sorted(glob.glob(pattern)):
         text = _read_text(path)
@@ -96,12 +101,30 @@ def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Dict[st
             pct = int(text.strip())
         except ValueError:
             continue
-        if 0 <= pct <= 100:
-            rows.append({"path": path, "capacity_pct": pct})
+        if not 0 <= pct <= 100:
+            continue
+
+        battery_dir = Path(path).parent
+        status_text = _read_text(battery_dir / "status")
+        status = (status_text or "").strip().lower()
+        if status in ("charging", "full"):
+            charging = True
+        elif status in ("discharging", "not charging"):
+            charging = False
+        else:
+            charging = _read_text(battery_dir / "online") == "1"
+
+        rows.append({
+            "path": path,
+            "capacity_pct": pct,
+            "status": status or None,
+            "charging": charging,
+        })
     return {"available": bool(rows), "batteries": rows}
 
 
 def read_thermal(pattern: str = "/sys/class/thermal/*/temp") -> Dict[str, Any]:
+    """Read every thermal zone, preserving raw millidegrees and display C."""
     rows: List[Dict[str, Any]] = []
     for path in sorted(glob.glob(pattern)):
         text = _read_text(path)
@@ -111,23 +134,14 @@ def read_thermal(pattern: str = "/sys/class/thermal/*/temp") -> Dict[str, Any]:
             milli = int(text.strip())
         except ValueError:
             continue
-        rows.append({"path": path, "temp_c": round(milli / 1000.0, 1)})
+        rows.append({
+            "path": path,
+            "temp_mc": milli,
+            "temp_c": round(milli / 1000.0, 1),
+        })
     return {"available": bool(rows), "zones": rows}
 
 
-def snapshot(proc_dir: str = "/proc", sys_dir: str = "/sys") -> Dict[str, Any]:
-    """One on-demand snapshot of every probe that is available.
-
-    Never raises for missing interfaces: each probe reports its own
-    availability, so a container or a desktop without a battery yields an
-    honest partial snapshot.
-    """
-    return {
-        "loadavg": read_loadavg(Path(proc_dir) / "loadavg"),
-        "meminfo": read_meminfo(Path(proc_dir) / "meminfo"),
-        "battery": read_battery(str(Path(sys_dir) / "class/power_supply/*/capacity")),
-        "thermal": read_thermal(str(Path(sys_dir) / "class/thermal/*/temp")),
-    }
 
 
 # ---------------------------------------------------------------------------

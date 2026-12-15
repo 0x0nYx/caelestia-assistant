@@ -145,7 +145,7 @@ class TestSafetyPolicy(unittest.TestCase):
         genius_dir = (Path(__file__).resolve().parents[2]
                       / "assistant" / "capabilities" / "genius")
         for py in sorted(genius_dir.glob("*.py")):
-            src = py.read_text()
+            src = py.read_text(encoding="utf-8")
             for banned_import in ("subprocess", "socket", "urllib", "requests",
                                   "ctypes", "pty", "asyncio", "shutil"):
                 self.assertNotIn(f"import {banned_import}", src,

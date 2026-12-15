@@ -35,12 +35,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from assistant.capabilities.diagnostics import telemetry
 from . import power_advisor
 
 __all__ = ["observe", "read_battery", "read_thermal", "History",
@@ -58,51 +61,25 @@ MAX_IRREGULARITY = 2.5         # longest gap / shortest gap tolerated
 
 
 # ---------------------------------------------------------------------------
-# Live probes (read-only; sysfs root injectable for tests).
+# Live probes. Probe implementations live in diagnostics.telemetry; these
+# adapters preserve watch's historical return shapes for callers.
 # ---------------------------------------------------------------------------
 
-def _read(path: Path) -> Optional[str]:
-    try:
-        return path.read_text(encoding="utf-8").strip()
-    except OSError:
+def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Optional[Dict[str, Any]]:
+    """First battery's percentage and charging state, or None if unavailable."""
+    result = telemetry.read_battery(pattern)
+    batteries = result.get("batteries", [])
+    if not batteries:
         return None
+    first = batteries[0]
+    return {"pct": float(first["capacity_pct"]),
+            "charging": bool(first["charging"])}
 
 
-def read_battery(root: str = "/sys/class/power_supply") -> Optional[Dict[str, Any]]:
-    """{"pct": float, "charging": bool} from the first battery, else None."""
-    base = Path(root)
-    try:
-        bats = sorted(p for p in base.iterdir() if p.name.startswith("BAT"))
-    except OSError:
-        return None
-    for bat in bats:
-        raw = _read(bat / "capacity")
-        if raw is None:
-            continue
-        try:
-            pct = float(raw)
-        except ValueError:
-            continue
-        status = (_read(bat / "status") or "").lower()
-        return {"pct": pct, "charging": status in ("charging", "full")}
-    return None
-
-
-def read_thermal(root: str = "/sys/class/thermal") -> Optional[float]:
-    """Hottest thermal zone in millidegrees C, else None."""
-    base = Path(root)
-    try:
-        zones = sorted(p for p in base.iterdir() if p.name.startswith("thermal_zone"))
-    except OSError:
-        return None
-    temps: List[float] = []
-    for zone in zones:
-        raw = _read(zone / "temp")
-        try:
-            if raw is not None:
-                temps.append(float(raw))
-        except ValueError:
-            pass
+def read_thermal(pattern: str = "/sys/class/thermal/*/temp") -> Optional[float]:
+    """Hottest thermal-zone reading in millidegrees C, or None."""
+    result = telemetry.read_thermal(pattern)
+    temps = [float(row["temp_mc"]) for row in result.get("zones", [])]
     return max(temps) if temps else None
 
 
@@ -115,55 +92,231 @@ def default_history_path() -> Path:
     return Path(base) / "caelestia-assistant" / "watch-history.json"
 
 
+def _finite_number(value: Any) -> Optional[float]:
+    """Convert JSON numeric values, rejecting booleans, NaN and infinity."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 class History:
-    """Bounded list of {"t": epoch_s, "bat": pct|None, "chg": bool, "temp": mc|None}."""
+    """Bounded, validated samples: epoch seconds, battery %, charging, millidegrees C."""
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path else default_history_path()
+        self.invalid_reasons: List[Dict[str, str]] = []
 
     def load(self) -> List[Dict[str, Any]]:
+        self.invalid_reasons = []
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return []
-        rows = data.get("samples") if isinstance(data, dict) else None
-        return [r for r in (rows or []) if isinstance(r, dict) and "t" in r]
+        except OSError as exc:
+            self.invalid_reasons.append({
+                "source": "history",
+                "reason": f"history could not be read: {exc}",
+            })
+            return []
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            self.invalid_reasons.append({
+                "source": "history",
+                "reason": f"history JSON is invalid: {exc}",
+            })
+            return []
 
-    def append(self, sample: Dict[str, Any]) -> None:
-        rows = (self.load() + [sample])[-MAX_SAMPLES:]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not isinstance(data, dict) or not isinstance(data.get("samples"), list):
+            self.invalid_reasons.append({
+                "source": "history",
+                "reason": "history must contain a samples list; no samples were used",
+            })
+            return []
+
+        valid: List[Dict[str, Any]] = []
+        for index, row in enumerate(data["samples"]):
+            number = index + 1
+            if not isinstance(row, dict):
+                self.invalid_reasons.append({
+                    "source": "history",
+                    "reason": f"sample {number} is not an object and was ignored",
+                })
+                continue
+            timestamp = _finite_number(row.get("t"))
+            if timestamp is None or timestamp <= 0:
+                self.invalid_reasons.append({
+                    "source": "history",
+                    "reason": f"sample {number} has an invalid timestamp and was ignored",
+                })
+                continue
+
+            battery = row.get("bat")
+            if battery is not None:
+                battery = _finite_number(battery)
+                if battery is None or not 0 <= battery <= 100:
+                    self.invalid_reasons.append({
+                        "source": "battery",
+                        "reason": f"sample {number} has an invalid battery percentage and was ignored",
+                    })
+                    battery = None
+
+            charging = row.get("chg", False)
+            if not isinstance(charging, bool):
+                if isinstance(charging, int) and charging in (0, 1):
+                    charging = bool(charging)
+                else:
+                    if row.get("bat") is not None:
+                        self.invalid_reasons.append({
+                            "source": "battery",
+                            "reason": f"sample {number} has an invalid charging flag and was ignored",
+                        })
+                        battery = None
+                    charging = False
+
+            temperature = row.get("temp")
+            if temperature is not None:
+                temperature = _finite_number(temperature)
+                if temperature is None:
+                    self.invalid_reasons.append({
+                        "source": "thermal",
+                        "reason": f"sample {number} has an invalid temperature and was ignored",
+                    })
+                    temperature = None
+
+            valid.append({
+                "t": timestamp,
+                "bat": battery,
+                "chg": charging,
+                "temp": temperature,
+            })
+        return valid
+
+    def append(self, sample: Dict[str, Any]) -> Optional[str]:
+        """Atomically append one sample; return an error instead of crashing a timer."""
         tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps({"samples": rows}), encoding="utf-8")
-        os.replace(tmp, self.path)
+        try:
+            rows = (self.load() + [sample])[-MAX_SAMPLES:]
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({"samples": rows}, allow_nan=False)
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self.path)
+        except (OSError, TypeError, ValueError) as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return f"history sample was not saved: {exc}"
+        return None
+
+
+
+
+def _validate_battery_sample(row: Dict[str, Any], value: float) -> Optional[str]:
+    if not 0 <= value <= 100:
+        return "battery percentage is outside [0, 100]"
+    if not isinstance(row.get("chg", False), bool):
+        return "battery charging state is not boolean"
+    return None
+
+
+def _validate_thermal_sample(_row: Dict[str, Any], value: float) -> Optional[str]:
+    # Values are millidegrees C; negative readings above absolute zero are valid.
+    if value < -273150:
+        return "temperature is below absolute zero"
+    return None
+
+
+def _keep_all_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return rows
+
+
+def _trailing_charging_run(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not rows:
+        return []
+    state = rows[-1].get("chg", False)
+    run: List[Dict[str, Any]] = []
+    for row in reversed(rows):
+        if row.get("chg", False) != state:
+            break
+        run.append(row)
+    return list(reversed(run))
+
+
+@dataclass(frozen=True)
+class WatchChannel:
+    field: str
+    label: str
+    advisor: Callable[..., Dict[str, Any]]
+    observation: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]
+    validate_sample: Callable[[Dict[str, Any], float], Optional[str]]
+    prepare: Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
+
+
+# One table owns each channel's field, label, engine, observation, and history rules.
+CHANNELS = (
+    WatchChannel("bat", "battery", power_advisor.advise_battery,
+                 battery_observation, _validate_battery_sample,
+                 _trailing_charging_run),
+    WatchChannel("temp", "thermal", power_advisor.advise_thermal,
+                 thermal_observation, _validate_thermal_sample,
+                 _keep_all_rows),
+)
 
 
 def regular_series(samples: Sequence[Dict[str, Any]], field: str,
-                   min_points: int = power_advisor.MIN_POINTS
+                   min_points: int = power_advisor.MIN_POINTS,
+                   label: Optional[str] = None
                    ) -> Tuple[Optional[List[float]], float, str]:
-    """(values, sample_minutes, reason). ``values`` is None when the history
-    cannot honestly feed a uniform-spacing forecaster. Only the trailing run
-    of samples with the same charging state is used for battery."""
-    rows = [r for r in samples if r.get(field) is not None]
-    if field == "bat" and rows:
-        flag = bool(rows[-1].get("chg"))
-        run: List[Dict[str, Any]] = []
-        for r in reversed(rows):
-            if bool(r.get("chg")) != flag:
-                break
-            run.append(r)
-        rows = list(reversed(run))
+    """Return a uniform numeric series or a reason for abstaining.
+
+    Numeric strings are accepted for older hand-written history files;
+    malformed, non-finite readings and timestamps are refused, never guessed.
+    """
+    channel = next((item for item in CHANNELS if item.field == field), None)
+    display = label or (channel.label if channel else field)
+    rows: List[Dict[str, Any]] = []
+    for index, row in enumerate(samples):
+        if not isinstance(row, dict):
+            return None, 0.0, f"sample {index + 1} is not an object"
+        raw_value = row.get(field)
+        if raw_value is None:
+            continue
+        value = _finite_number(raw_value)
+        if value is None:
+            return None, 0.0, f"sample {index + 1} has a non-numeric {display} reading"
+        if channel is not None:
+            problem = channel.validate_sample(row, value)
+            if problem:
+                return None, 0.0, f"sample {index + 1}: {problem}"
+        timestamp = _finite_number(row.get("t"))
+        if timestamp is None or timestamp <= 0:
+            return None, 0.0, f"sample {index + 1} has an invalid timestamp"
+        normalized = dict(row)
+        normalized["t"] = timestamp
+        normalized[field] = value
+        rows.append(normalized)
+
+    if channel is not None:
+        rows = channel.prepare(rows)
     if len(rows) < min_points:
-        return None, 0.0, (f"{field}: {len(rows)} usable sample(s), need "
-                           f">= {min_points} (run `watch --record` on a timer)")
+        return None, 0.0, (f"{len(rows)} usable sample(s), need "
+                           f">= {min_points} (run watch --record on a timer)")
     gaps = [rows[i + 1]["t"] - rows[i]["t"] for i in range(len(rows) - 1)]
     if min(gaps) <= 0:
-        return None, 0.0, f"{field}: history timestamps are not increasing"
+        return None, 0.0, "history timestamps are not increasing"
     if max(gaps) / min(gaps) > MAX_IRREGULARITY:
-        return None, 0.0, (f"{field}: samples are irregularly spaced "
+        return None, 0.0, (f"samples are irregularly spaced "
                            f"({min(gaps) / 60:.0f}-{max(gaps) / 60:.0f} min); "
                            "refusing to forecast on non-uniform data")
     minutes = statistics.median(gaps) / 60.0
-    return [float(r[field]) for r in rows], minutes, ""
+    return [float(row[field]) for row in rows], minutes, ""
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -223,10 +376,6 @@ def config_observations(audit: Dict[str, Any]) -> List[Dict[str, Any]]:
         sev = check.get("severity")
         if sev not in (CRITICAL, WARN):
             continue
-        # a shell that has never been customised has no shell.json: normal
-        if check.get("check") == "config-readable" and "does not exist" in str(
-                check.get("detail", "")):
-            continue
         out.append(_obs("config", sev,
                         f"config: {check.get('check')}",
                         str(check.get("detail", "")), None,
@@ -240,8 +389,9 @@ def inbox_observation(items: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any
     n = len(items)
     top = items[0]
     label = top.get("title") or top.get("summary") or top.get("id") or "a proposal"
+    noun = "decision" if n == 1 else "decisions"
     return _obs("decisions", INFO,
-                f"{n} decision{'s' if n != 1 else ''} waiting on you",
+                f"{n} {noun} waiting on you",
                 f"highest ranked: {label}",
                 "run `caelestia-assist inbox list` to review; nothing is "
                 "decided without you", "inbox.Inbox.items")
@@ -249,28 +399,29 @@ def inbox_observation(items: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any
 
 def observe(history: Sequence[Dict[str, Any]] = (),
             audit: Optional[Dict[str, Any]] = None,
-            inbox_items: Optional[Sequence[Dict[str, Any]]] = None
+            inbox_items: Optional[Sequence[Dict[str, Any]]] = None,
+            inbox_error: Optional[str] = None,
+            history_errors: Sequence[Dict[str, str]] = ()
             ) -> Dict[str, Any]:
-    """Pure assembler: engine outputs in, ranked report out."""
+    """Pure assembler: engine outputs in, ranked report and abstentions out."""
     observations: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
+    skipped: List[Dict[str, str]] = [dict(item) for item in history_errors]
 
-    for field, label, advisor in (("bat", "battery", power_advisor.advise_battery),
-                                  ("temp", "thermal", power_advisor.advise_thermal)):
-        values, minutes, reason = regular_series(history, field)
+    for channel in CHANNELS:
+        values, minutes, reason = regular_series(
+            history, channel.field, label=channel.label)
         if values is None:
-            skipped.append({"source": label, "reason": reason})
+            skipped.append({"source": channel.label, "reason": reason})
             continue
         try:
-            adv = advisor(values, sample_minutes=minutes)
-        except ValueError as exc:  # out-of-range sample: refuse, don't clamp
-            skipped.append({"source": label, "reason": str(exc)})
+            adv = channel.advisor(values, sample_minutes=minutes)
+        except ValueError as exc:
+            skipped.append({"source": channel.label, "reason": str(exc)})
             continue
         if not adv.get("available"):
-            skipped.append({"source": label, "reason": str(adv.get("reason"))})
+            skipped.append({"source": channel.label, "reason": str(adv.get("reason"))})
             continue
-        fn = battery_observation if label == "battery" else thermal_observation
-        found = fn(adv)
+        found = channel.observation(adv)
         if found:
             observations.append(found)
 
@@ -280,10 +431,14 @@ def observe(history: Sequence[Dict[str, Any]] = (),
         found = inbox_observation(inbox_items)
         if found:
             observations.append(found)
+    if inbox_error:
+        skipped.append({"source": "inbox", "reason": inbox_error})
 
     observations.sort(key=lambda o: (_ORDER.get(o["severity"], 3), o["kind"]))
     return {"observations": observations, "skipped": skipped,
             "attention": any(o["severity"] in (CRITICAL, WARN) for o in observations)}
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +450,8 @@ def render(report: Dict[str, Any]) -> List[str]:
     if not obs:
         lines = ["nothing needs your attention."]
     else:
-        lines = [f"{len(obs)} thing(s) I noticed (read-only; nothing was changed):"]
+        lines = [f"{len(obs)} thing{'s' if len(obs) != 1 else ''} I noticed "
+                 "(read-only; nothing was changed):"]
         for o in obs:
             lines.append(f"  [{o['severity']:<8}] {o['headline']}")
             lines.append(f"             {o['detail']}")
@@ -304,11 +460,6 @@ def render(report: Dict[str, Any]) -> List[str]:
     for s in report.get("skipped", []):
         lines.append(f"  (not checked: {s['source']} \u2014 {s['reason']})")
     return lines
-
-
-def _default_target() -> Path:
-    from assistant.capabilities.settings.cli import default_target
-    return default_target()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -328,32 +479,49 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     hist = History(Path(args.history) if args.history else None)
+    record_error: Optional[str] = None
     if args.record:
         bat = read_battery()
         temp = read_thermal()
         if bat is None and temp is None:
             print("watch: no battery or thermal sensor found; nothing recorded")
         else:
-            hist.append({"t": int(time.time()),
-                         "bat": bat["pct"] if bat else None,
-                         "chg": bool(bat and bat["charging"]),
-                         "temp": temp})
+            record_error = hist.append({
+                "t": int(time.time()),
+                "bat": bat["pct"] if bat else None,
+                "chg": bool(bat and bat["charging"]),
+                "temp": temp,
+            })
 
     audit = None
-    target = Path(args.file) if args.file else _default_target()
+    if args.file:
+        target = Path(args.file)
+    else:
+        from assistant.capabilities.settings.cli import default_target
+        target = default_target()
     if target.exists():
         from assistant.capabilities.settings import envaudit
         audit = envaudit.audit(target)
 
     items: Optional[List[Dict[str, Any]]] = None
+    inbox_error: Optional[str] = None
     if not args.no_inbox:
         try:
-            from .inbox import _build
-            items = _build(None, None, None).items()
-        except Exception:  # an unreadable ledger must not break the pass
-            items = None
+            from .inbox import build_inbox
+            items = build_inbox().items()
+        except Exception as exc:
+            inbox_error = f"{type(exc).__name__}: {exc}"
 
-    report = observe(hist.load(), audit, items)
+    history = hist.load()
+    report = observe(
+        history, audit, items, inbox_error=inbox_error,
+        history_errors=hist.invalid_reasons)
+    if record_error:
+        report["skipped"].append({
+            "source": "history recording",
+            "reason": record_error,
+        })
+
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:

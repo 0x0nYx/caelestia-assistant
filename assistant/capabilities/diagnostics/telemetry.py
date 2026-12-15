@@ -144,6 +144,21 @@ def read_thermal(pattern: str = "/sys/class/thermal/*/temp") -> Dict[str, Any]:
 
 
 
+def snapshot(proc_dir: str = "/proc", sys_dir: str = "/sys") -> Dict[str, Any]:
+    """One on-demand snapshot of every probe that is available.
+
+    Never raises for missing interfaces: each probe reports its own
+    availability, so a container or a desktop without a battery yields an
+    honest partial snapshot.
+    """
+    return {
+        "loadavg": read_loadavg(Path(proc_dir) / "loadavg"),
+        "meminfo": read_meminfo(Path(proc_dir) / "meminfo"),
+        "battery": read_battery(str(Path(sys_dir) / "class/power_supply/*/capacity")),
+        "thermal": read_thermal(str(Path(sys_dir) / "class/thermal/*/temp")),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Phase 3.2 helpers: battery drain rate -> the bandit's secondary reward.
 # ---------------------------------------------------------------------------

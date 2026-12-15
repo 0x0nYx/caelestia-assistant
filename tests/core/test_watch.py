@@ -44,6 +44,10 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(
             watch.read_battery(tree["battery_globs"][0]),
             {"pct": 73.0, "charging": False})
+        legacy_root = str(Path(tree["sys"]) / "class" / "power_supply")
+        self.assertEqual(
+            watch.read_battery(legacy_root),
+            {"pct": 73.0, "charging": False})
 
         full = self._tree(
             batteries={"BAT0": 99},

@@ -65,9 +65,21 @@ MAX_IRREGULARITY = 2.5         # longest gap / shortest gap tolerated
 # adapters preserve watch's historical return shapes for callers.
 # ---------------------------------------------------------------------------
 
-def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Optional[Dict[str, Any]]:
-    """First battery's percentage and charging state, or None if unavailable."""
-    result = telemetry.read_battery(pattern)
+def _sysfs_probe_pattern(root_or_pattern: str, filename: str) -> str:
+    """Accept both the historical sysfs directory and an injected file glob."""
+    path = str(root_or_pattern)
+    if path.endswith("/" + filename):
+        return path
+    return str(Path(path) / "*" / filename)
+
+
+def read_battery(root_or_pattern: str = "/sys/class/power_supply") -> Optional[Dict[str, Any]]:
+    """First battery's percentage and charging state, or None if unavailable.
+
+    For compatibility, callers may pass either the old power-supply directory
+    or a capacity-file glob (the latter is what fixtures.telemetry_tree exposes).
+    """
+    result = telemetry.read_battery(_sysfs_probe_pattern(root_or_pattern, "capacity"))
     batteries = result.get("batteries", [])
     if not batteries:
         return None
@@ -76,9 +88,9 @@ def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Optiona
             "charging": bool(first["charging"])}
 
 
-def read_thermal(pattern: str = "/sys/class/thermal/*/temp") -> Optional[float]:
-    """Hottest thermal-zone reading in millidegrees C, or None."""
-    result = telemetry.read_thermal(pattern)
+def read_thermal(root_or_pattern: str = "/sys/class/thermal") -> Optional[float]:
+    """Hottest thermal-zone reading in millidegrees C, or None if unavailable."""
+    result = telemetry.read_thermal(_sysfs_probe_pattern(root_or_pattern, "temp"))
     temps = [float(row["temp_mc"]) for row in result.get("zones", [])]
     return max(temps) if temps else None
 

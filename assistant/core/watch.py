@@ -269,16 +269,6 @@ class WatchChannel:
     prepare: Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]
 
 
-# One table owns each channel's field, label, engine, observation, and history rules.
-CHANNELS = (
-    WatchChannel("bat", "battery", power_advisor.advise_battery,
-                 battery_observation, _validate_battery_sample,
-                 _trailing_charging_run),
-    WatchChannel("temp", "thermal", power_advisor.advise_thermal,
-                 thermal_observation, _validate_thermal_sample,
-                 _keep_all_rows),
-)
-
 
 def regular_series(samples: Sequence[Dict[str, Any]], field: str,
                    min_points: int = power_advisor.MIN_POINTS,
@@ -381,6 +371,17 @@ def thermal_observation(adv: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     adv.get("suggestion"), "power_advisor.advise_thermal")
     return None
 
+
+
+# One table owns each channel's field, label, engine, observation, and history rules.
+CHANNELS = (
+    WatchChannel("bat", "battery", power_advisor.advise_battery,
+                 battery_observation, _validate_battery_sample,
+                 _trailing_charging_run),
+    WatchChannel("temp", "thermal", power_advisor.advise_thermal,
+                 thermal_observation, _validate_thermal_sample,
+                 _keep_all_rows),
+)
 
 def config_observations(audit: Dict[str, Any]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []

@@ -209,10 +209,22 @@ class History:
         return valid
 
     def append(self, sample: Dict[str, Any]) -> Optional[str]:
-        """Atomically append one sample; return an error instead of crashing a timer."""
+        """Atomically append one sample.
+
+        Returns None on a clean save, otherwise a message for the report
+        (a timer must not crash). A file that did not load cleanly is kept
+        under a new name first, so rewriting never destroys what was in it.
+        """
         tmp = self.path.with_name(self.path.name + ".tmp")
+        notice: Optional[str] = None
         try:
             rows = (self.load() + [sample])[-MAX_SAMPLES:]
+            if self.invalid_reasons and self.path.is_file():
+                backup = self.path.with_name(
+                    f"{self.path.name}.corrupt-{time.time_ns()}")
+                os.replace(self.path, backup)
+                notice = ("the previous history had unreadable entries; "
+                          f"it was kept as {backup}")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload = json.dumps({"samples": rows}, allow_nan=False)
             tmp.write_text(payload, encoding="utf-8")
@@ -222,8 +234,9 @@ class History:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 pass
-            return f"history sample was not saved: {exc}"
-        return None
+            return f"history sample was not saved: {exc}" + (
+                f" ({notice})" if notice else "")
+        return notice
 
 
 

@@ -39,8 +39,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from assistant.adapters.caelestia.registry import tool_by_name
+from .corpus import tool_atoms
 from .lexicon import BOOL_OFF_WORDS, BOOL_ON_WORDS, DIRECTION_WORDS, camel_split, stem
 from .router import RouteResult, RouterState, DEFAULT_STATE, route, extract_cues
+from .vectorize import tokenize
 
 # ---------------------------------------------------------------------------
 # Grammar.
@@ -187,9 +190,6 @@ class SessionState:
 
 def _surface_words(surface: str) -> str:
     """User-facing words for one surface ("setDockIconSize" -> "dock icon size")."""
-    from .corpus import tool_atoms
-    from assistant.adapters.caelestia.registry import tool_by_name
-
     spec = tool_by_name(surface)
     if spec is not None:
         return " ".join(tool_atoms(spec)) or surface
@@ -286,8 +286,6 @@ def _has_cues_only(text: str) -> bool:
     "a bit smaller", "more", "to the left", "0.8". Compares STEMS — the
     tokenizer stems both sides, so the cue vocabulary must be stemmed
     too ("smaller" -> "small")."""
-    from .vectorize import tokenize
-
     cues = extract_cues(text)
     if not cues:
         return False
@@ -348,7 +346,6 @@ def resolve_answer(text: str, state: SessionState) -> Tuple[Optional[str], str]:
         return state.pending_candidates[idx], f"answered by ordinal — candidate {idx + 1}"
 
     # A noun reply: does it match exactly ONE pending candidate's vocab?
-    from .vectorize import tokenize
 
     reply_tokens = set(tokenize(lowered))
     if not reply_tokens:

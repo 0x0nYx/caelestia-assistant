@@ -38,7 +38,7 @@ __all__ = ["LOW_BATTERY_PCT", "read_power_state", "recommend_contextual",
 
 LOW_BATTERY_PCT = 25.0
 
-_POWER_GLOB = "/sys/class/power_supply/BAT*"
+_POWER_GLOB = "/sys/class/power_supply/*"
 
 
 def read_power_state(root_glob: str = _POWER_GLOB) -> Optional[Dict[str, Any]]:

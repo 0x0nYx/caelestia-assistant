@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from assistant import fixtures
-from assistant.core import watch
+from assistant.core import context, watch
 
 T0 = 1_800_000_000
 
@@ -320,3 +320,33 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSystemBatteryAndHistorySafety(unittest.TestCase):
+    def test_peripheral_battery_is_ignored_by_both_readers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mouse = Path(tmp) / "hidpp_battery_0"
+            mouse.mkdir()
+            (mouse / "capacity").write_text("15", encoding="utf-8")
+            (mouse / "scope").write_text("Device\n", encoding="utf-8")
+            self.assertIsNone(watch.read_battery(tmp))
+            self.assertIsNone(context.read_power_state(tmp + "/*"))
+
+            system = Path(tmp) / "CMB0"
+            system.mkdir()
+            (system / "capacity").write_text("80", encoding="utf-8")
+            self.assertEqual(watch.read_battery(tmp)["pct"], 80.0)
+            self.assertEqual(context.read_power_state(tmp + "/*")["percent"], 80.0)
+
+    def test_record_keeps_a_copy_of_a_corrupt_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "watch-history.json"
+            path.write_text('{"samples": [', encoding="utf-8")
+            history = watch.History(path)
+            notice = history.append({"t": 2, "bat": 49, "chg": False, "temp": None})
+            self.assertIn("was kept as", notice)
+            backups = list(Path(tmp).glob("watch-history.json.corrupt-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), '{"samples": [')
+            self.assertEqual(len(history.load()), 1)
+            self.assertIsNone(history.append({"t": 3, "bat": 48, "chg": False, "temp": None}))

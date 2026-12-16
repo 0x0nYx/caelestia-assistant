@@ -91,6 +91,9 @@ def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Dict[st
 
     Full is charging, discharging/not-charging are not; unfamiliar or absent
     status values fall back to the battery's optional online flag.
+
+    Peripheral batteries (a wireless mouse or keyboard, which the kernel
+    marks ``scope=Device``) are not the machine's battery and are skipped.
     """
     rows: List[Dict[str, Any]] = []
     for path in sorted(glob.glob(pattern)):
@@ -105,6 +108,8 @@ def read_battery(pattern: str = "/sys/class/power_supply/*/capacity") -> Dict[st
             continue
 
         battery_dir = Path(path).parent
+        if (_read_text(battery_dir / "scope") or "").strip().lower() == "device":
+            continue
         status_text = _read_text(battery_dir / "status")
         status = (status_text or "").strip().lower()
         if status in ("charging", "full"):
